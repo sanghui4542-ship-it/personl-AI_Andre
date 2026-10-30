@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ko" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#171719">
+  <title>Andre — 개인 AI 비서</title>
+  <link rel="stylesheet" href="css/style.css">
+  <script src="js/app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar" aria-label="대화 메뉴">
+      <div class="sidebar-heading"><div class="brand"><span class="brand-icon">◈</span><div><strong>Andre</strong><small>안드레 · 개인 AI 비서</small></div></div><button class="icon-button" id="close-sidebar" aria-label="메뉴 닫기">✕</button></div>
+      <button class="new-chat" id="new-chat">＋ <span>새 대화</span></button>
+      <div class="nav-heading">대화 기록 <span class="local-label">이 브라우저에만 저장</span></div>
+      <div class="history" id="history"><p class="muted">저장된 대화가 없습니다.</p></div>
+      <div class="sidebar-footer"><button class="sidebar-setting" id="open-settings">⚙ <span>설정</span></button><div class="status"><span class="status-dot"></span> 로컬 AI 연결 · Ollama</div></div>
+    </aside>
+    <div class="overlay" id="overlay" hidden></div>
+    <div class="workspace">
+      <header class="topbar"><div class="topbar-left"><button class="icon-button" id="toggle-sidebar" aria-label="메뉴 열기" aria-expanded="false">☰</button><span class="top-title">Andre <span class="top-subtitle">개인 AI 비서</span></span><span class="focus-tag">집중 모드</span></div><div class="topbar-right"><button class="text-button" id="top-new-chat">＋ 새 대화</button><button class="icon-button" id="top-settings" aria-label="설정">⚙</button></div></header>
+      <main class="main-area" id="main-area">
+        <section class="welcome" id="welcome"><div class="eyebrow">✦ 나만의 AI 동반자</div><div class="mascot-frame"><img src="images/andre.png" alt="밝게 웃는 수달 캐릭터 Andre"></div><div class="eyebrow">AI COMPANION · ANDRE</div><h1>Andre<span class="warm-dot">.</span></h1><p>안녕하세요! 저는 Andre예요.<br>오늘은 어떤 이야기를 함께 나눠볼까요?</p><div class="suggestions"><button data-prompt="오늘 해야 할 일을 간단히 정리해줘.">☕ 오늘의 일정 정리</button><button data-prompt="Spring Boot와 Ollama의 연결 구조를 쉽게 설명해줘.">⌘ Spring Boot &amp; Ollama</button><button data-prompt="나에게 짧은 응원의 말을 해줘.">✦ 간단한 응원</button></div></section>
+        <section class="messages" id="messages" aria-label="채팅 내용" aria-live="polite" hidden></section>
+      </main>
+      <div class="composer-wrap"><form class="composer" id="chat-form"><label class="sr-only" for="message-input">Andre에게 메시지 보내기</label><textarea id="message-input" rows="1" placeholder="Andre에게 무엇이든 물어보세요..." maxlength="12000" required></textarea><div class="composer-actions"><span class="composer-hint">Enter 전송 · Shift+Enter 줄바꿈</span><button class="send-button" id="send-button" type="submit" aria-label="메시지 보내기">↑</button></div></form><p class="disclaimer">Andre는 실수할 수 있어요. 중요한 정보는 다시 확인해 주세요.</p></div>
+    </div>
+  </div>
+  <dialog class="settings-dialog" id="settings-dialog" aria-labelledby="settings-title"><div class="dialog-head"><div><span class="eyebrow">COMPANION CONFIGURATION</span><h2 id="settings-title">설정 및 모델 연결 관리</h2><p class="muted">현재 연결된 로컬 AI의 상태와 화면 환경을 확인합니다.</p></div><button class="icon-button" id="close-settings" aria-label="설정 닫기">✕</button></div><div class="settings-grid"><section class="setting-card"><h3>AI 연결 정보</h3><p class="muted">Spring Boot API를 통해 Ollama에 연결합니다.</p><dl><div><dt>API 주소</dt><dd><code>/api/chat</code></dd></div><div><dt>AI 모델</dt><dd>서버에서 설정됨</dd></div><div><dt>모델 변경</dt><dd>현재는 Java 코드에서 변경</dd></div></dl><button class="secondary-button" id="test-connection">연결 확인</button><p class="setting-feedback" id="connection-result" role="status"></p></section><section class="setting-card"><h3>테마 및 화면</h3><p class="muted">웹사이트 색상만 변경됩니다.</p><div class="theme-controls"><button data-theme-choice="dark" class="theme-choice">● 다크 모드</button><button data-theme-choice="light" class="theme-choice">○ 라이트 모드</button></div><h3 class="space-top">대화 기록</h3><p class="muted">기록은 현재 브라우저의 로컬 저장소에만 보관되며 서버나 MySQL에 저장되지 않습니다.</p><button class="secondary-button danger" id="clear-history">저장된 기록 전체 삭제</button></section></div><div class="dialog-footer">
+
+    <!-- Andre 공통 기억 관리 -->
+    <section class="setting-card memory-settings">
+      <h3>🧠 Andre 기억 관리</h3>
+
+      <p class="muted">
+        Andre가 다른 채팅에서도 참고할 정보를 관리합니다.
+        기억은 현재 브라우저에 저장됩니다.
+      </p>
+
+      <!-- 저장된 기억 목록 -->
+      <div id="memory-list" class="memory-list">
+        <p class="muted">저장된 기억이 없습니다.</p>
+      </div>
+
+      <!-- 새로운 기억 추가 -->
+      <div class="memory-input-area">
+        <input
+                type="text"
+                id="memory-input"
+                placeholder="Andre가 기억할 내용을 입력하세요"
+                maxlength="300"
+                aria-label="새로운 기억"
+        >
+
+        <button
+                type="button"
+                class="secondary-button"
+                id="add-memory"
+        >
+          기억 추가
+        </button>
+      </div>
+
+      <p class="muted">
+        잘못 저장된 기억은 목록에서 삭제할 수 있습니다.
+      </p>
+    </section>
+
+    <button class="primary-button" id="done-settings">닫기</button></div></dialog>
+</body>
+</html>

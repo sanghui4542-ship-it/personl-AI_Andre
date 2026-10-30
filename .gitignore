@@ -1,0 +1,84 @@
+HELP.md
+.gradle
+build/
+!gradle/wrapper/gradle-wrapper.jar
+!**/src/main/**/build/
+!**/src/test/**/build/
+
+### STS ###
+.apt_generated
+.classpath
+.factorypath
+.project
+.settings
+.springBeans
+.sts4-cache
+bin/
+!**/src/main/**/bin/
+!**/src/test/**/bin/
+
+### IntelliJ IDEA ###
+.idea
+*.iws
+*.iml
+*.ipr
+out/
+!**/src/main/**/out/
+!**/src/test/**/out/
+
+### NetBeans ###
+/nbproject/private/
+/nbbuild/
+/dist/
+/nbdist/
+/.nb-gradle/
+
+### VS Code ###
+.vscode/
+
+# ==========================================
+# Andre - 개인정보 및 보안 설정
+# ==========================================
+
+# 환경변수 및 API 키
+.env
+.env.*
+!.env.example
+
+# 개인 설정 파일
+application-local.properties
+application-secret.properties
+application-local.yml
+application-secret.yml
+
+# 비밀키 및 인증서
+*.pem
+*.key
+*.p12
+*.pfx
+
+# ==========================================
+# Andre - 개인 기억 및 대화 데이터
+# ==========================================
+
+# 데이터베이스
+*.db
+*.sqlite
+*.sqlite3
+
+# 기억 및 대화 백업
+memory-backup*.json
+conversation-backup*.json
+
+# ==========================================
+# 로그 및 임시 파일
+# ==========================================
+
+*.log
+logs/
+*.tmp
+*.bak
+
+# Windows 임시 파일
+Thumbs.db
+Desktop.ini
