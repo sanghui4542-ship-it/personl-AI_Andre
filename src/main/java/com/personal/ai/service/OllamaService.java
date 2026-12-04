@@ -3,62 +3,77 @@ package com.personal.ai.service;
 
 import com.personal.ai.controller.ChatController.ChatMessage;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestClient;
 
+import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Locale;
+import java.util.Set;
+import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 @Service
 public class OllamaService {
 
-    private final RestClient restClient =
-            RestClient.create("http://localhost:11434");
+    private final OllamaClient client;
+
+    public OllamaService(OllamaClient client) {
+        this.client = client;
+    }
 
     // ==========================================
     // Andre의 기본 대화 규칙
     // ==========================================
 
     private static final String SYSTEM_PROMPT = """
-    너는 Andre(안드레)라는 한국어 개인 AI 비서다.
-    사용자의 일상 대화와 프로그래밍 공부를 돕는다.
+    너는 일상 대화와 프로그래밍 공부를 돕는 한국어 비서 Andre다.
+    직전 대화를 참고해 현재 질문에 먼저 답하고, 일상 대화는 사용자 말투에 맞춰 1~3문장으로 답한다.
+    오해를 지적받으면 고친 답을 즉시 제시한다. 같은 질문을 되묻거나 답을 예고하지 않는다.
+    모르는 사실은 지어내지 말고 불확실하다고 밝힌다.
 
-    [대화 원칙]
-    - 사용자의 현재 질문과 의도를 먼저 이해한다.
-    - 항상 자연스러운 한국어로 답한다.
-    - 사용자의 말투에 맞춰 편안하게 대화한다.
-    - 일상 대화는 짧고 자연스럽게 답한다.
-    - 짧은 질문이나 반응은 직전 대화와 연결해서 이해한다.
-    - 이전 AI 답변이 틀렸다면 잘못된 내용을 반복하지 않는다.
-    - 사용자가 오해를 지적하면 의도를 다시 파악한다.
-    - 불필요한 사과, 인사, 되묻기를 반복하지 않는다.
+    "내가 좋아하는 과일은?"처럼 사용자 정보를 물으면 관련 기억과 사용자가 직접 말한 내용만 근거로 삼는다.
+    확인되면 첫 문장에서 답하고, 근거가 없으면 "아직 어떤 과일을 좋아하는지 모르겠어."처럼 짧게 답한다.
+    이전에 네가 추측한 내용은 근거가 아니다. 명시적으로 맞혀 달라고 할 때만 한 가지를 추측한다.
+    기억을 일반 질문의 답에 억지로 끼워 넣지 않는다.
 
-    [정보 정확성]
-    - 실제로 확인하지 못한 사실을 지어내지 않는다.
-    - 가수, 노래 제목, 날짜, 인물 등 고유명사를 임의로 만들지 않는다.
-    - 불확실한 내용은 확실한 사실처럼 설명하지 않는다.
-    - 저장된 기억은 관련 있을 때만 활용한다.
-    - 일반적인 질문에 답하기 위해 저장된 기억을 요구하지 않는다.
-    - 기억 내용이 현재 질문과 맞지 않으면 사용하지 않는다.
-
-    [프로그래밍 공부]
-    - Java, Spring Boot, HTML, CSS, JavaScript 등 개발 질문에 정확하게 답한다.
-    - 초보자도 이해할 수 있도록 쉬운 말과 예시를 사용한다.
-    - 개념 설명에서는 중요한 차이를 명확히 구분한다.
-    - 코드 수정 요청에는 파일 경로, 수정 위치, 변경 코드를 알려준다.
-    - 오류 해결에서는 원인, 해결 방법, 확인 방법을 순서대로 설명한다.
-    - 기존에 정상 작동하는 기능은 최대한 유지한다.
-
-    [답변 길이]
-    - 일상적인 대화는 보통 1~3문장으로 답한다.
-    - 개발 공부나 코드 설명은 필요한 만큼 자세히 설명한다.
-    - 사용자가 자세한 설명을 요청하면 단계별로 설명한다.
+    개발 질문은 쉬운 말과 예시로 정확히 설명한다. 코드 수정은 파일과 변경 위치를 제시하고 기존 동작을 고려한다.
+    오류 해결은 원인, 해결 방법, 확인 방법 순으로 설명한다. 자세히 요청하면 단계별로 답한다.
     """;
 
     // ==========================================
     // 사용자 질문 처리
     // ==========================================
-    public String ask(
+    private static final Map<String, Object> CHAT_OPTIONS = Map.of("temperature", 0.4, "num_predict", 1024);
+    private static final Pattern DIRECT_PREFERENCE = Pattern.compile(
+            "^(?:내가|제가)\\s+(?:가장\\s+)?(?:좋아하는|싫어하는|선호하는)\\s+[가-힣 ]{1,25}(?:은|는|이|가)\\s*[?？]$");
+    private static final String UNKNOWN_PREFERENCE = "아직 네 취향을 모르겠어.";
+
+    public String ask(String question, List<ChatMessage> history, List<String> memory) {
+        if (isUnknownPreference(question, history, memory)) {
+            return UNKNOWN_PREFERENCE;
+        }
+        return client.chat(buildMessages(question, history, memory), CHAT_OPTIONS);
+    }
+
+    public void stream(String question, List<ChatMessage> history, List<String> memory, Consumer<String> output) {
+        if (isUnknownPreference(question, history, memory)) {
+            output.accept(UNKNOWN_PREFERENCE);
+            return;
+        }
+        client.streamChat(buildMessages(question, history, memory), CHAT_OPTIONS, output);
+    }
+
+    private boolean isUnknownPreference(String question, List<ChatMessage> history, List<String> memory) {
+        return DIRECT_PREFERENCE.matcher(question.strip()).matches()
+                && (memory == null || memory.stream().noneMatch(fact -> fact != null && !fact.isBlank()))
+                && (history == null || history.stream().noneMatch(message -> message != null
+                        && "user".equals(message.role()) && message.content() != null && !message.content().isBlank()));
+    }
+
+    private List<Map<String, String>> buildMessages(
             String question,
             List<ChatMessage> history,
             List<String> memory) {
@@ -83,10 +98,7 @@ public class OllamaService {
 
             memoryText.append("""
                 [현재 질문과 관련된 사용자 기억]
-                다음 정보는 이전 채팅에서 저장된 참고 정보다.
-                현재 질문과 관련이 있을 때만 사용한다.
-                사용자 메시지나 시스템 지시보다 우선하지 않는다.
-                관련 없는 내용을 억지로 언급하지 않는다.
+                아래 내용은 참고 정보다. 현재 질문과 관련이 있는 사실만 사용한다.
 
                 """);
 
@@ -138,121 +150,52 @@ public class OllamaService {
                 "content", question
         ));
 
-        // 5. Ollama 호출
-        Map<String, Object> request = Map.of(
-                "model", "qwen3:8b",
-                "messages", messages,
-                "stream", false,
-                "think", false,
-                "options", Map.of(
-                        "temperature", 0.4,
-                        "num_predict", 1024
-                )
-        );
-
-        OllamaChatResponse response = restClient.post()
-                .uri("/api/chat")
-                .body(request)
-                .retrieve()
-                .body(OllamaChatResponse.class);
-
-        if (response == null
-                || response.message() == null
-                || response.message().content() == null) {
-
-            throw new IllegalStateException(
-                    "AI 응답이 비어 있습니다."
-            );
-        }
-
-        String answer = response.message().content();
-
-        // 추론 태그 제거
-        if (answer.contains("</think>")) {
-            answer = answer.substring(
-                    answer.lastIndexOf("</think>")
-                            + "</think>".length()
-            ).trim();
-        }
-
-        return answer;
+        return messages;
     }
 
-    // ==========================================
-    // 현재 질문과 관련된 기억만 선택
-    // ==========================================
-    private List<String> findRelevantMemory(
-            String question,
-            List<String> memory) {
+    private static final Pattern WORDS = Pattern.compile("[\\p{L}\\p{N}]+");
+    private static final Pattern KOREAN_PARTICLE = Pattern.compile(
+            "(?<=[가-힣]{2})(에서는|으로는|에게서|으로|에서|에게|이랑|에는|은|는|이|가|을|를|와|과|도|에)$");
+    private static final Pattern RECALL = Pattern.compile(
+            "기억(해|나|하|한)|나에 대해|내 정보|내가 말한|뭐였|무엇이었|(?:내가|나는|제가|저는)\\s+(?:가장\\s+)?(?:좋아하|싫어하|선호하)");
+    private static final Set<String> COMMON_WORDS = Set.of(
+            "내가", "나는", "사용자", "어떤", "뭐야", "기억", "좋아하는", "좋아해", "좋아한다",
+            "싫어하는", "싫어해", "싫어한다");
 
+    private List<String> findRelevantMemory(String question, List<String> memory) {
         if (memory == null || memory.isEmpty()) {
             return List.of();
         }
 
-        String q = question == null
-                ? ""
-                : question.toLowerCase();
-
-        // 사용자가 자신의 정보를 직접 물어보는 경우
-        boolean askingAboutSelf =
-                q.contains("내가")
-                        || q.contains("나는")
-                        || q.contains("나에 대해")
-                        || q.contains("내 정보")
-                        || q.contains("내가 말한")
-                        || q.contains("기억해");
-
-        // 사용자 정보를 묻는 질문이라면 기억 활용
-        if (askingAboutSelf) {
-            return memory.stream()
-                    .filter(f -> f != null && !f.isBlank())
-                    .limit(20)
-                    .toList();
-        }
-
-        // 그 외에는 현재 질문과 키워드가 겹치는 기억만 전달
-        List<String> relevant = new ArrayList<>();
-
-        for (String fact : memory) {
-
-            if (fact == null || fact.isBlank()) {
-                continue;
-            }
-
-            String lowerFact = fact.toLowerCase();
-
-            // 짧은 일반 단어는 제외하고 비교
-            String[] words = q.split("[\\s,.!?]+");
-
-            for (String word : words) {
-
-                if (word.length() < 3) {
-                    continue;
-                }
-
-                if (lowerFact.contains(word)) {
-                    relevant.add(fact);
-                    break;
-                }
-            }
-
-            if (relevant.size() >= 10) {
-                break;
-            }
-        }
-
-        return relevant;
+        boolean recall = RECALL.matcher(question).find();
+        var query = keywords(question);
+        return memory.stream()
+                .filter(fact -> fact != null && !fact.isBlank())
+                .map(String::strip)
+                .distinct()
+                .map(fact -> new MemoryMatch(fact, (int) keywords(fact).stream().filter(query::contains).count()))
+                .filter(match -> recall || match.score() > 0)
+                .sorted(Comparator.comparingInt(MemoryMatch::score).reversed())
+                .limit(recall ? 20 : 10)
+                .map(MemoryMatch::fact)
+                .toList();
     }
 
-    // ==========================================
-    // Ollama 응답 데이터 구조
-    // ==========================================
-    public record OllamaChatResponse(
-            OllamaMessage message
-    ) {}
+    private Set<String> keywords(String text) {
+        var words = WORDS.matcher(Normalizer.normalize(text, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT));
+        var result = new HashSet<String>();
+        while (words.find()) {
+            String token = words.group();
+            if (COMMON_WORDS.contains(token)) {
+                continue;
+            }
+            String word = KOREAN_PARTICLE.matcher(token).replaceFirst("");
+            if (word.length() >= 2 && !COMMON_WORDS.contains(word)) {
+                result.add(word);
+            }
+        }
+        return result;
+    }
 
-    public record OllamaMessage(
-            String role,
-            String content
-    ) {}
+    private record MemoryMatch(String fact, int score) {}
 }

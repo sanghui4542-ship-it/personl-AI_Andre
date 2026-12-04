@@ -2,7 +2,8 @@
 package com.personal.ai.service;
 
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestClient;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -11,8 +12,11 @@ import java.util.Map;
 @Service
 public class MemoryExtractService {
 
-    private final RestClient restClient =
-            RestClient.create("http://localhost:11434");
+    private final OllamaClient client;
+
+    public MemoryExtractService(OllamaClient client) {
+        this.client = client;
+    }
 
     // ========================================
     // 1. 사용자 대화에서 기억 추출
@@ -53,7 +57,7 @@ public class MemoryExtractService {
         String content =
                 "기존 기억:\n" +
                         String.join("\n",
-                                existing == null ? List.of() : existing) +
+                                clean(existing)) +
                         "\n\n새 사용자 메시지:\n" +
                         userMessage;
 
@@ -65,16 +69,14 @@ public class MemoryExtractService {
     // ========================================
     public List<String> organize(List<String> existing) {
 
-        if (existing == null) {
-            return List.of();
-        }
+        existing = clean(existing);
 
         if (existing.size() < 2) {
             return existing;
         }
 
         if (existing.size() > 35) {
-            throw new IllegalArgumentException(
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "기억은 최대 35개까지 한 번에 정리할 수 있습니다."
             );
         }
@@ -115,92 +117,46 @@ public class MemoryExtractService {
             String content,
             int maxFacts) {
 
-        Map<String, Object> request = Map.of(
-                "model", "qwen3.5:4b",
-                "messages", List.of(
-                        Map.of(
-                                "role", "system",
-                                "content", prompt
-                        ),
-                        Map.of(
-                                "role", "user",
-                                "content", content
-                        )
-                ),
-                "stream", false,
-                "think", false,
-                "options", Map.of(
-                        "temperature", 0.0,
-                        "num_predict",
-                        maxFacts > 3 ? 1500 : 180
-                )
-        );
-
-        try {
-            ExtractResponse response = restClient.post()
-                    .uri("/api/chat")
-                    .body(request)
-                    .retrieve()
-                    .body(ExtractResponse.class);
-
-            if (response == null
-                    || response.message() == null
-                    || response.message().content() == null) {
-                return List.of();
-            }
-
-            String raw = response.message().content();
-
-            if (raw.contains("</think>")) {
-                raw = raw.substring(
-                        raw.lastIndexOf("</think>")
-                                + "</think>".length()
-                );
-            }
-
-            List<String> facts = new ArrayList<>();
-
-            for (String line : raw.split("\\R")) {
-
-                line = line.trim();
-
-                if (!line.startsWith("FACT:")) {
-                    continue;
-                }
-
-                String fact =
-                        line.substring(5).trim();
-
-                if (fact.isBlank()
-                        || fact.length() > 180
-                        || facts.contains(fact)) {
-                    continue;
-                }
-
-                facts.add(fact);
-
-                if (facts.size() >= maxFacts) {
-                    break;
-                }
-            }
-
-            return facts;
-
-        } catch (Exception e) {
-            System.err.println(
-                    "[Andre Memory] 분석 실패: "
-                            + e.getMessage()
-            );
+        String raw = client.memory(List.of(
+                Map.of("role", "system", "content", prompt),
+                Map.of("role", "user", "content", content)),
+                Map.of("temperature", 0.0, "num_predict", maxFacts > 3 ? 1500 : 180));
+        if (maxFacts == 3 && raw.equals("NONE")) {
             return List.of();
         }
+
+        List<String> facts = new ArrayList<>();
+        for (String line : raw.lines().toList()) {
+            line = line.strip();
+            if (!line.startsWith("FACT:")) {
+                if (!line.isBlank()) {
+                    throw invalidMemoryResponse();
+                }
+                continue;
+            }
+            String fact = line.substring(5).strip();
+            if (fact.isBlank() || fact.length() > 180) {
+                throw invalidMemoryResponse();
+            }
+            if (!facts.contains(fact)) {
+                facts.add(fact);
+            }
+        }
+        if (facts.isEmpty() || facts.size() > maxFacts) {
+            throw invalidMemoryResponse();
+        }
+        return facts;
     }
 
-    public record ExtractResponse(
-            ExtractMessage message
-    ) {}
+    private List<String> clean(List<String> memory) {
+        if (memory == null) {
+            return List.of();
+        }
+        return memory.stream().filter(fact -> fact != null && !fact.isBlank())
+                .map(String::strip).distinct().toList();
+    }
 
-    public record ExtractMessage(
-            String role,
-            String content
-    ) {}
+    private ResponseStatusException invalidMemoryResponse() {
+        return new ResponseStatusException(HttpStatus.BAD_GATEWAY, "기억 모델 응답 형식이 올바르지 않습니다.");
+    }
 }

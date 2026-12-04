@@ -40,56 +40,62 @@
 
   const STORAGE = 'andre-conversations-v1', THEME = 'andre-theme-v1';
   const MEMORY_STORAGE = 'andre-memory-v1';
+  let memory = readMemory();
+  let memoryDeletionVersion = 0;
 
-  function loadMemory() {
+  function readMemory() {
     try {
       const saved = JSON.parse(localStorage.getItem(MEMORY_STORAGE));
-      return Array.isArray(saved) ? saved : [];
+      return Array.isArray(saved) ? saved.filter(fact => typeof fact === 'string' && fact.trim()) : [];
     } catch {
       return [];
     }
   }
 
-  function saveMemory(memory) {
+  function loadMemory() {
+    return memory.slice();
+  }
+
+  function saveMemory(facts) {
+    memory = facts.slice();
     try {
       localStorage.setItem(MEMORY_STORAGE, JSON.stringify(memory));
     } catch {
-      // 저장 공간이 부족하거나 차단된 경우
+      showStorageWarning();
     }
   }
 
   // 일반 대화에서 장기 기억 후보를 자동 추출
-  async function extractAutomaticMemory(message) {
+  let automaticMemoryQueue = Promise.resolve();
+  const shortAcknowledgments = /^(안녕|안녕하세요|고마워|고마워요|감사합니다|알겠어|알겠어요|네|응|반가워요)[\s.!?~。！？]*$/u;
+  async function extractAutomaticMemory(message, conversation, deletionVersion) {
+    const isCurrent = () => conversations.includes(conversation) && deletionVersion === memoryDeletionVersion;
+    if (!isCurrent()) return;
     try {
-      const response = await fetch('/api/memory/extract', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message,
-          memory: loadMemory()
-        })
+      const data = await postMemoryApi('/api/memory/extract', {
+        message,
+        memory: loadMemory()
       });
-
-      if (!response.ok) return;
-
-      const data = await response.json();
-      if (!Array.isArray(data.facts)) return;
+      if (!isCurrent() || !Array.isArray(data.facts)) return;
 
       const memory = loadMemory();
-      let changed = false;
+      const known = new Set(memory.map(normalizeFact));
+      const initialSize = memory.length;
 
       for (const fact of data.facts) {
         if (typeof fact !== 'string') continue;
 
         const value = fact.trim();
-        if (!value || memory.includes(value)) continue;
+        const key = normalizeFact(value);
+        if (!key || known.has(key)) continue;
 
         memory.push(value);
-        changed = true;
+        known.add(key);
       }
 
-      if (changed) {
+      if (memory.length !== initialSize) {
         saveMemory(memory);
+        renderMemoryList();
       }
     } catch (error) {
       console.warn('자동 기억 추출 실패:', error);
@@ -103,7 +109,15 @@
   function loadConversations() {
     try {
       const value = JSON.parse(localStorage.getItem(STORAGE));
-      return Array.isArray(value) ? value : [];
+      if (!Array.isArray(value)) return [];
+      return value.filter(c => c && typeof c.id === 'string' && Array.isArray(c.messages))
+          .slice(0, 30)
+          .map(c => ({
+            ...c,
+            title: typeof c.title === 'string' ? c.title : '새 대화',
+            messages: c.messages.filter(m => m && typeof m.text === 'string' &&
+                (m.role === 'user' || m.role === 'assistant'))
+          }));
     } catch {
       return [];
     }
@@ -111,10 +125,14 @@
 
   function persist() {
     try {
-      localStorage.setItem(STORAGE, JSON.stringify(conversations.slice(0, 30)));
+      localStorage.setItem(STORAGE, JSON.stringify(conversations));
     } catch {
-      /* Browser storage may be disabled or full. Chat remains usable. */
+      showStorageWarning();
     }
+  }
+
+  function showStorageWarning() {
+    $('storage-warning').textContent = '브라우저에 저장하지 못했습니다. 이번 변경은 새로고침하면 사라질 수 있습니다.';
   }
 
   function openSidebar() {
@@ -372,9 +390,9 @@
         title: message.slice(0, 35),
         messages: []
       };
-      conversations.unshift(c);
       currentId = c.id;
     }
+    conversations = [c, ...conversations.filter(item => item !== c)].slice(0, 30);
 
     // 현재 질문을 추가하기 전에 이전 대화 기록 준비
     const history = c.messages
@@ -405,7 +423,7 @@
     );
 
     try {
-      const response = await fetch('/api/chat', {
+      const response = await fetch('/api/chat/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -415,30 +433,28 @@
         })
       });
 
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-
-      const data = await response.json();
-
-      if (typeof data.answer !== 'string' || !data.answer.trim()) {
-        throw new Error('빈 응답');
-      }
-
-      c.messages.push({ role: 'assistant', text: data.answer });
+      const answer = await readChatStream(response, (text) => {
+        pending.article.classList.remove('pending');
+        pending.body.textContent = text;
+        main.scrollTop = main.scrollHeight;
+      });
+      c.messages.push({ role: 'assistant', text: answer });
       persist();
       render();
 
 // Andre 답변 출력 후 맨 아래로 이동
       scrollToBottom();
 
-      await extractAutomaticMemory(message);
+      if (!memoryMatch && !shortAcknowledgments.test(message)) {
+        const deletionVersion = memoryDeletionVersion;
+        automaticMemoryQueue = automaticMemoryQueue.then(() => extractAutomaticMemory(message, c, deletionVersion));
+      }
 
     } catch (error) {
       pending.article.classList.remove('pending');
       pending.body.classList.add('message-error');
       pending.body.textContent =
-          `답변을 받지 못했어요. Spring Boot(8081)와 Ollama가 실행 중인지 확인해 주세요. (${error.message})`;
+          `답변을 받지 못했어요. ${error.message}`;
 
     } finally {
       busy = false;
@@ -488,7 +504,7 @@
       return;
     }
 
-    memory.forEach((fact, index) => {
+    memory.forEach((fact) => {
       const item = document.createElement('div');
       item.className = 'memory-item';
 
@@ -501,9 +517,8 @@
       remove.textContent = '삭제';
 
       remove.addEventListener('click', () => {
-        const updated = loadMemory();
-        updated.splice(index, 1);
-        saveMemory(updated);
+        memoryDeletionVersion++;
+        saveMemory(loadMemory().filter(savedFact => savedFact !== fact));
         renderMemoryList();
       });
 
@@ -601,11 +616,45 @@
       body: JSON.stringify(payload)
     });
 
-    if (!response.ok) {
-      throw new Error('HTTP ' + response.status);
-    }
+    return readApiResponse(response);
+  }
 
+  async function readApiResponse(response) {
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      throw new Error(typeof body?.detail === 'string' ? body.detail : 'HTTP ' + response.status);
+    }
     return response.json();
+  }
+
+  async function readChatStream(response, onText) {
+    if (!response.ok) await readApiResponse(response);
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = '', answer = '', completed = false;
+    try {
+      while (!completed) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buffer += chunk.value;
+        const lines = buffer.split('\n');
+        buffer = lines.pop();
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const event = JSON.parse(line);
+          if (event.error) throw new Error(event.error);
+          if (typeof event.text === 'string') {
+            answer += event.text;
+          }
+          if (event.done) completed = true;
+        }
+        if (answer) onText(answer);
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+    if (!completed || !answer.trim()) throw new Error('AI 답변을 끝까지 받지 못했습니다.');
+    return answer;
   }
 
   // ==========================================
@@ -631,7 +680,7 @@
     // 저장된 채팅에서 사용자 메시지만 수집
     const all = conversations
         .flatMap(c =>
-            Array.isArray(c.messages) ? c.messages : []
+            c.messages.slice().reverse()
         )
         .filter(m =>
             m.role === 'user' &&
@@ -642,8 +691,7 @@
 
     // 동일한 메시지 제거, 최대 40개
     const unique = [...new Set(all)]
-        .slice(-40)
-        .reverse();
+        .slice(0, 40);
 
     if (!unique.length) {
       memoryStatus.textContent =
@@ -941,11 +989,14 @@
     result.textContent = '서버 연결을 확인하는 중…';
 
     try {
-      const response = await fetch('/api/chat', { method: 'GET' });
-
-      result.textContent = response.status === 405
-          ? '✓ Spring Boot API 주소에 접근할 수 있어요. AI 응답은 채팅으로 확인해 주세요.'
-          : `서버 응답: HTTP ${response.status}. AI 동작 여부는 채팅으로 확인해 주세요.`;
+      const status = await readApiResponse(await fetch('/api/chat/status'));
+      if (!status.ollamaReachable) {
+        result.textContent = 'Spring Boot에 연결됐지만 Ollama에 연결할 수 없습니다.';
+      } else {
+        const chat = status.chatModelAvailable ? '준비됨' : '모델 없음';
+        const memory = status.memoryModelAvailable ? '준비됨' : '모델 없음';
+        result.textContent = `Ollama 연결됨 · 채팅 ${chat} · 기억 처리 ${memory}`;
+      }
 
     } catch {
       result.textContent =
@@ -957,6 +1008,10 @@
   // 대화 기록 삭제
   // ==========================================
   $('clear-history').addEventListener('click', () => {
+    if (busy) {
+      alert('답변이 완료된 후 대화 기록을 삭제할 수 있습니다.');
+      return;
+    }
     if (!confirm('이 브라우저에 저장된 Andre 대화 기록을 모두 삭제할까요?')) {
       return;
     }
@@ -969,4 +1024,10 @@
   });
 
   render();
+  window.addEventListener('storage', (event) => {
+    if (event.key !== MEMORY_STORAGE && event.key !== null) return;
+    memoryDeletionVersion++;
+    memory = readMemory();
+    renderMemoryList();
+  });
 })();
